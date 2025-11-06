@@ -111,7 +111,7 @@ var roomPlayersAreIn = {};
 
 //tournaments
 var tournaments = {};
-var tournamentGames = 
+var tournamentGameRooms = {}; 
 
 setInterval
 
@@ -151,27 +151,13 @@ console.log(Object.entries(gameRooms))
     }));
 }
 
-function getTournamentLobbyInfo(userId) {
+function getTournamentLobbyInfo() {
 
-    let flag = false;
-
-    //check if this id alias "userId" is from the tournament
-    const tournament = tournaments[userId];
-    if (tournament) {console.log("-----------brodcast message-------------");io.to(userId).emit("getCurrentTournament", tournaments[userId])}
-    else {
-        for (let i in tournaments) {
-            const players = tournaments[i].players;
-            const checkIfPLayerIsIn = players.some(p => p?.userId === userId);
-            if (checkIfPLayerIsIn) {
-                flag = true;
-                io.to(userId).emit("getCurrentTournament", tournaments[i])
-            }
-        }
-        if (!flag) io.to(userId).emit("getCurrentTournament", null)
-        console.log("-----------individual message-------------")
-    }
     console.log("Getting Tournament Lobby Info:", tournaments);
-    return Object.entries(tournaments).map(([id, tournament]) => ({
+    //just send the tournaments that are availble
+    //Not send tournaments that already started
+    const tournamentsAvailbles = Object.entries(tournaments).filter(([id, tournament]) => tournament.tournamentStarted !== true);
+    return tournamentsAvailbles.map(([id, tournament]) => ({
         id,
         ...tournament
     }));
@@ -222,6 +208,21 @@ setInterval(async () => {
         }
     }
 }, 1000/60);
+
+//Tournaments Games Interval
+setInterval(async () => {
+    for (let tournamentRoomId in tournamentGameRooms) {
+        const tournamentGameRoom = tournamentGameRooms[tournamentRoomId];
+        if (tournamentGameRoom.player1 && tournamentGameRoom.player2) {
+            updateTournamentGame(tournamentGameRoom.tournamentGameState, tournamentRoomId)
+            io.to(tournamentRoomId).emit('tournamentGameUpdate', tournamentGameRoom);
+        }
+    }
+}, 1000/60)
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
 const checkPlayerIsInRoom = (players, roomId) => {
     return players.map(p => (roomId === roomPlayersAreIn[p.userId] ? p : null)).filter(p => p !== null);
@@ -325,12 +326,15 @@ io.on("connection", (socket) => {
             type: type,
             players: [],
             matches: [],
+            tournamentStarted: false,
+            tournamentGameStarted: false,
             status: 'waiting' //waiting, ongoing, finished
         };
-        tournaments[tournamentId].players.push({userId: socket.user.id, username: socket.user.username, host: true})
+        tournaments[tournamentId].players.push({id: socket.id, userId: socket.user.id, username: socket.user.username, host: true})
         socket.join(tournamentId);
         console.log(`the ${uniqueName} TOURNAMENT has been created`)
-        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo(tournamentId));
+        io.to(tournamentId).emit("getCurrentTournament", tournaments[tournamentId])
+        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo());
     })
 
     socket.on("removePlayerFromTournament", (playerId, tournamentId) => {
@@ -342,32 +346,40 @@ io.on("connection", (socket) => {
         if (tournament.players.length <= 0) {delete tournaments[tournamentId]}
 
         //check if there's a host if not make a second first palyer to join to host
-        const checkIFAnyHost = tournament.players.some(p => p?.host === true);
+        const checkIFAnyHost = tournament.players?.some(p => p?.host === true);
         if (!checkIFAnyHost && tournament.players.length > 0) {
             tournament.players[0].host = true;
         }
 
+        //remove player from the tournament room so it won't receive any data from this tournament
         socket.leave(tournamentId);
-        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo(tournamentId))
+        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo())
         io.to(playerId).emit("getCurrentTournament", null)
-        io.to(tournamentId).emit("startTournament", {tournamentId, started: false})
+        io.to(tournamentId).emit("getCurrentTournament", tournament)
     })
 
-    socket.emit("tournamentLobbyInfo", getTournamentLobbyInfo(socket.user.id));
+    socket.emit("tournamentLobbyInfo", getTournamentLobbyInfo());
 
 
     socket.on("CheckTournamentLobbies", () => {
+        //checker to see if player is in, if not then we send null so the frontend shows the tournament's lobby
+        let checker = false;
         let playerId = socket.user.id;
+        //reconect player on the the tournament they are in
         for (let tournamentId in tournaments) {
             const players = tournaments[tournamentId].players;
             const checkIfPlayerIsIn = players.some(p => p.userId === socket.user.id);
             if (checkIfPlayerIsIn) {
-                console.log(`The player with the name of: "${socket.user.username}" belongs to the "${tournaments[tournamentId].name}" tournament!`)
-                playerId =  tournamentId;
+                //if player is in a tournament then send the tournament
+                io.to(playerId).emit("getCurrentTournament", tournaments[tournamentId])
+                checker = true;
                 break ;
             }
         }
-        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo(playerId));
+        if (!checker) {
+            io.to(playerId).emit("getCurrentTournament", null)
+        }
+        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo());
     })
 
     socket.on("joinTournament", (tournamentId, tournamentName, userId) => {
@@ -383,19 +395,115 @@ io.on("connection", (socket) => {
         if (checkIfFull) {console.log("Returning because the tournament is full");return;}
 
         socket.join(tournamentId);
-        tournament.players.push({userId: socket.user.id, username: socket.user.username, host: false})
+        tournament.players.push({id: socket.id, userId: socket.user.id, username: socket.user.username, host: false})
         //check is player is ready to start
-        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo(tournamentId));
-        if (tournament.players.length === Number(tournament.numberOfPlayers)) {
-            io.to(tournamentId).emit("startTournament", {tournamentId, started: true})
-        }
+        io.to(tournamentId).emit("getCurrentTournament", tournament)
+        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo());
     })
 
-    socket.on("startTournamentNow", (tournamentId) => {
+    socket.on("startTournamentNow", async (tournamentId) => {
         const tournament = tournaments[tournamentId];
         if (!tournament) return ;
-        io.to(tournamentId).emit("tournamentJustStarted", tournament)
-        tournament.players()
+
+        //check if match is already on... so players won't have to wait three seconds again, and they will automaticaly join their matches!!!!
+        if ((tournament.tournamentStarted && tournament.tournamentGameStarted)) {
+            for (let tournamentGameId in tournamentGameRooms) {
+                const tournamentGame = tournamentGameRooms[tournamentGameId]
+                if (tournamentGame && tournamentGame.tournamentId === tournamentId) {
+                    if (tournamentGame.player1.userId === socket.user.id || tournamentGame.player2.userId === socket.user.id) {
+                        socket.join(tournamentGameId);
+                        //When the user reconects update the socket.id for the new one!!!
+                        if (tournamentGame.player1.userId === socket.user.id ) {
+                            tournamentGame.player1.id = socket.id
+                        } else {
+                            tournamentGame.player2.id = socket.id
+                        }
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        tournament.tournamentStarted = true;
+        tournament.tournamentGameStarted = true;
+        await sleep(3000);
+        io.to(tournamentId).emit("tournamentJustStarted", true)
+        //emit tournaments lobby so this tournament is not longer show to there because that it already started
+        io.emit("tournamentLobbyInfo", getTournamentLobbyInfo())
+        //create and save Matches...
+        for (let i = 0; i < tournament.players.length; i += 2) {
+            const p1 = tournament.players[i];
+            const p2 = tournament.players[i + 1];
+            if (!p1 || !p2) continue;
+            const tournamentRoomId = '/' + p1.username + 'vs' + p2.username + '/';
+            
+            const p1Socket = io.sockets.sockets.get(p1.id);
+            const p2Socket = io.sockets.sockets.get(p2.id);
+
+            if (p1Socket) p1Socket.join(tournamentRoomId);
+            if (p2Socket) p2Socket.join(tournamentRoomId);
+
+            tournamentGameRooms[tournamentRoomId] = {
+                id: tournamentRoomId,
+                tournamentId: tournamentId,
+                name: tournament.name,
+                tournamentGameState: createGameState(),
+                player1: p1,
+                player2: p2,
+                startTime: Date.now(),
+            }
+
+            //save Match in tournament:
+            tournament.matches.push({...tournamentGameRooms[tournamentRoomId]})
+        }
+
+    })
+
+    socket.on("closeTournamentGame", (tournamentGameId, winnerId) => {
+        const tournamentGameInfo = {};
+
+        console.log(`tournament Game Id: ${tournamentGameId} ---- winnerId: ${winnerId}`)
+
+        //add a GUARD because why not? safer is better
+        if (!tournamentGameRooms[tournamentGameId]) {
+            return ;
+        }
+        const tournamentId = tournamentGameRooms[tournamentGameId].tournamentId;
+        if (!tournaments[tournamentId]) return;
+
+        //remove loser player from the tournament
+        const loserPlayer = tournamentGameRooms[tournamentGameId].player1.userId !== winnerId ? tournamentGameRooms[tournamentGameId].player1 : tournamentGameRooms[tournamentGameId].player2;
+        if (loserPlayer) {
+            const losePlayerSocket = io.sockets.sockets.get(loserPlayer.id);
+           tournaments[tournamentId].players = tournaments[tournamentId].players.filter(p => p.userId !== loserPlayer.userId)
+           if (losePlayerSocket) {
+                console.log(`player '${loserPlayer.username}' has been eliminated from '${tournamentGameRooms[tournamentGameId].name}' tournament`);
+                losePlayerSocket.leave(tournamentId);
+           }
+        }
+
+        //remove match from tournament
+        tournaments[tournamentId].matches = tournaments[tournamentId].matches?.filter(match => match.id !== tournamentGameId)
+
+        delete tournamentGameRooms[tournamentGameId];
+        io.to(tournamentGameId).emit("tournamentGameFinish", tournamentGameInfo);
+        io.in(tournamentGameId).socketsLeave(tournamentGameId); // Make all sockets leave the room
+
+        //emit tournament NULL to the loser player so they can see the lobbies of the rest of tournaments
+        io.to(loserPlayer.userId).emit("getCurrentTournament", null)
+
+        if (tournaments[tournamentId].matches.length <= 0) {
+            //check if players in tournament is at least 2 so a new round can start
+            if (tournaments[tournamentId].players.length >= 2) {
+                tournaments[tournamentId].tournamentGameStarted = false;
+                io.to(tournamentId).emit("getCurrentTournament", tournaments[tournamentId])
+                io.to(tournamentId).emit("tournamentJustStarted", false)
+                io.to(tournamentId).emit("startTournamentNow", tournaments[tournamentId]);
+            } else {
+                io.to(tournamentId).emit("getCurrentTournament", tournaments[tournamentId])
+            }
+            return;
+        }
     })
 
     const joinTournaments = () => {
@@ -403,6 +511,7 @@ io.on("connection", (socket) => {
             const checkIfBelongsInTournament = tournaments[id].players.some(p => p.userId === socket.user.id);
             if (checkIfBelongsInTournament) {
                 socket.join(id);
+                //io.to(id).emit("tournamentJustStarted", true)
                 break;
             }
         }
@@ -702,6 +811,14 @@ io.on("connection", (socket) => {
         //else room.gameState.player2.y = Math.max(0, Math.min(300, data.y));
     });
 
+    socket.on("paddleTournamentGameMove", (tournamentGameRoomId, moveY, isPlayer1) => {
+        const tournamentGameRoom = tournamentGameRooms[tournamentGameRoomId];
+        if (!tournamentGameRoom || tournamentGameRoom.tournamentGameState.gameEnded) return;
+        if (isPlayer1) tournamentGameRoom.tournamentGameState.player1.y = Math.max(0, Math.min(300, moveY));
+        else tournamentGameRoom.tournamentGameState.player2.y = Math.max(0, Math.min(300, moveY));
+    })
+
+
     // Handle disconnect
     socket.on("disconnect", () => {
         //onlineUsers.delete(userId);
@@ -739,6 +856,43 @@ io.on("connection", (socket) => {
 
 
 });
+
+function updateTournamentGame(tournamentGameState, tournamentGameRoomId) {
+
+    if (!tournamentGameState) return;
+   
+    tournamentGameState.ball.x += tournamentGameState.ball.vx;
+    tournamentGameState.ball.y += tournamentGameState.ball.vy;
+    if (tournamentGameState.ball.y <= 0 || tournamentGameState.ball.y >= 400) tournamentGameState.ball.vy *= -1;
+
+    if (tournamentGameState.ball.x === 20 && tournamentGameState.ball.y >= tournamentGameState.player1.y && tournamentGameState.ball.y <= tournamentGameState.player1.y + 100)
+        tournamentGameState.ball.vx *= -1;
+    if (tournamentGameState.ball.x === 780 && tournamentGameState.ball.y >= tournamentGameState.player2.y && tournamentGameState.ball.y <= tournamentGameState.player2.y + 100)
+        tournamentGameState.ball.vx *= -1;
+
+    let gameEnded = false;
+    if (tournamentGameState.ball.x < 0) { 
+        tournamentGameState.player2.score++; 
+        resetBall(tournamentGameState);
+        if (tournamentGameState.player2.score >= 2) gameEnded = true;
+    }
+    else if (tournamentGameState.ball.x > 800) { 
+        tournamentGameState.player1.score++; 
+        resetBall(tournamentGameState);
+        if (tournamentGameState.player1.score >= 2) gameEnded = true;
+    }
+
+    if (gameEnded && tournamentGameRooms[tournamentGameRoomId]) {
+        tournamentGameState.gameEnded = true;
+        console.log(`tournament game: ${tournamentGameRoomId} finish`)
+        const winner = tournamentGameState.player1.score >= 2 ? tournamentGameRooms[tournamentGameRoomId].player1 : tournamentGameRooms[tournamentGameRoomId].player2;
+        console.log(`Winner: ${winner.username}`);
+        io.to(tournamentGameRoomId).emit("notifyPlayersTournamentGameEnded", tournamentGameRoomId, winner.userId);
+    } else if (!tournamentGameRooms[tournamentGameRoomId]) {
+        console.log("tournament game doesn't exits!!!!")
+    }
+}
+
 // Game physics
 async function updateGame(gameState, roomId) {
     // Don't update if game has ended

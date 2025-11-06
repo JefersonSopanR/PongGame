@@ -86,11 +86,13 @@ Vite is configured to proxy API calls to `http://localhost:3000` (see `frontend/
 
 ## Features
 
-- JWT auth (login, logout, me) and Google OAuth 2.0 flow
-- Friends system (requests, accept/reject, online/offline signals)
-- Real‑time game rooms via Socket.IO (1v1 and AI mode with difficulty)
-- Match persistence + basic player stats (wins/losses)
-- Tailwind styling, React components, and WebSocket‑driven UI updates
+
+### Tournament Mode
+
+- Host and join real-time tournaments (4, 8, or 16 players)
+- Automatic pairing and bracket progression
+- Tournament rooms managed via Socket.IO
+- Live updates for tournament games and results
 
 
 ## Key API routes (Fastify)
@@ -138,12 +140,12 @@ Server → Client:
 - `opponentLeft` / `opponentDisconnected` – Opponent signals
 - `roomJoinedInfo` – Room metadata for rejoin flows
 - `startConnection` – Initial state after connecting
-- Social: `friendConnected`, `friendLogout`, `sendFriendRequest`, `acceptFriendRequest`
-
-
-## Session handling notes
-
-- Each successful login increments a `sessions` counter on the user.
+ 
+ Tournament events:
+ - `createTournament({ playerIds, size })` – Create a new tournament with specified players and bracket size
+ - `joinTournamentRoom(roomId)` – Join a specific tournament game room
+ - `tournamentGameUpdate` – Live updates for tournament matches
+ - `closeTournamentGame(roomId)` – Close a tournament game and clean up
 - Logout decrements it; the user remains online until all sessions are closed.
 - If you want to hard‑limit concurrent sessions, return `409` when at the limit (the code shows a pattern for 2 sessions max).
 

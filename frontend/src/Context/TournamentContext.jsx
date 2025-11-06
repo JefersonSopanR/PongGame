@@ -1,94 +1,109 @@
 import { ComponentContext } from "./ComponentsContext";
 import { AuthContext } from "./AuthContext";
-import {useState, useEffect, useRef, createContext, useContext} from 'react'
+import {useState, useEffect, createContext, useContext} from 'react'
 
 export const TournamentContext = createContext(null);
 
 export function TournamentContextProvider({children}) {
     const {socket} = useContext(ComponentContext)
     const {user} = useContext(AuthContext);
-    const [timer, setTimer] = useState(0);
-    const [currentTournament, setCurrentTournament] = useState(localStorage.getItem("currentTournament") || null);
-    const timerRef = useRef(null);
-    const [tournamentReady, setTournamentReady] = useState(localStorage.getItem("tournamentReady") || false);
-    const [tournamentJustStarted, setTournamentJustStarted] = useState(localStorage.getItem("tournamentJustStarted") || false)
+    
+    // Properly parse localStorage
+    const [currentTournament, setCurrentTournament] = useState(() => {
+        try {
+            const stored = localStorage.getItem("currentTournament");
+            if (!stored) return null;
+            
+            // Check if it's corrupted data
+            if (stored === "[object Object]") {
+                localStorage.removeItem("currentTournament");
+                return null;
+            }
+            
+            return JSON.parse(stored);
+        } catch (error) {
+            // If JSON.parse fails, clear the corrupted data
+            console.error("Failed to parse tournament from localStorage:", error);
+            localStorage.removeItem("currentTournament");
+            return null;
+        }
+    });
+
+    const [tournamentReady, setTournamentReady] = useState(() => {
+        return localStorage.getItem("tournamentReady") === "true";
+    });
+    
+    const [tournamentJustStarted, setTournamentJustStarted] = useState(() => {
+        return localStorage.getItem("tournamentJustStarted") === "true";
+    });
+    
+    const [tournamentGame, setTournamentGame] = useState(null);
 
     useEffect(() => {
         if (!socket || !user) return;
-
-        const handleStartTournament = (tournamentInfoObject) => {
-            setTournamentReady(tournamentInfoObject.started);
-        }
 
         const handleCurrentTournament = (tournament) => {
             console.log("Received tournament:", tournament);
             setCurrentTournament(tournament);
             
-            // Check if tournament is ready (full)
+            // Check if tournament is ready (full) or if it started
             if (tournament && tournament.players) {
                 const isFull = tournament.players.length === Number(tournament.numberOfPlayers);
-                if (isFull) {
-                    localStorage.setItem("tournamentReady", true);
-                    localStorage.setItem("currentTournament", currentTournament);
-                    setTournamentReady(true);
+                if (isFull || tournament.tournamentStarted) {
+                    localStorage.setItem("tournamentReady", "true");
+                    localStorage.setItem("currentTournament", JSON.stringify(tournament)); // Save 'tournament just if it is ready' to localstorage to persist reloads
+                    setTournamentReady(true);;
+                    socket.emit("startTournamentNow", tournament.id);
                 }
             } else if (tournament === null) {
                 // Player left tournament or tournament doesn't exist
+                //Clean localStorage
+                localStorage.removeItem("tournamentReady");
+                localStorage.removeItem("currentTournament");
+                localStorage.removeItem("tournamentJustStarted");
+                setTournamentJustStarted(false);
                 setTournamentReady(false);
             }
         }
 
-        const handleTournamentJustStarted = (tournament) => {
-            localStorage.setItem("tournamentJustStarted", true);
-            setTournamentJustStarted(true);
+        const handleTournamentJustStarted = (showDelay) => {
+            setTournamentJustStarted(showDelay);
+            if (showDelay)
+                localStorage.setItem("tournamentJustStarted", "true");
+            else 
+                localStorage.removeItem("tournamentJustStarted");
         }
 
-        socket.on("startTournament", handleStartTournament)
+        const handletournamentGameUpdate = (tournamentGameRoom) => {
+            setTournamentGame(tournamentGameRoom);
+        }
+
+        const handletournamentGameFinish = () => {
+            setTournamentGame(null);
+        }
+
+        const handleNotifyPlayersTournamentGameEnded = (tournamentGameRoomId, winnerId) => {
+            socket.emit("closeTournamentGame", tournamentGameRoomId, winnerId)
+        }
+
         socket.on("getCurrentTournament", handleCurrentTournament);
         socket.on("tournamentJustStarted", handleTournamentJustStarted)
+        socket.on("tournamentGameUpdate", handletournamentGameUpdate)
+        socket.on("tournamentGameFinish", handletournamentGameFinish)
+        socket.on("notifyPlayersTournamentGameEnded", handleNotifyPlayersTournamentGameEnded)
 
         return () => {
-            socket.off("startTournament", handleStartTournament)
             socket.off("getCurrentTournament", handleCurrentTournament)
             socket.off("tournamentJustStarted", handleTournamentJustStarted)
+            socket.off("tournamentGameUpdate", handletournamentGameUpdate)
+            socket.off("tournamentGameFinish", handletournamentGameFinish)
+            socket.off("notifyPlayersTournamentGameEnded", handleNotifyPlayersTournamentGameEnded)
         }
     }, [socket, user])
 
-    useEffect(() => {
-        if (currentTournament && currentTournament.players) {
-            if (currentTournament.players.length === Number(currentTournament.numberOfPlayers)) {
-                setTournamentReady(true);
-            }
-        }
-    }, [currentTournament])
-
-    useEffect(() => {
-        if (tournamentReady && timer <= 5) {
-            if (timerRef.current) clearInterval(timerRef.current);
-            
-            timerRef.current = setInterval(() => {
-                setTimer(timer => timer + 1);
-            }, 1000)
-        }
-
-        return () => {
-            if (timerRef.current) clearInterval(timerRef.current);
-        }
-    }, [tournamentReady])
-
-    useEffect(() => {
-        if (timer > 30 && currentTournament && currentTournament.players) {
-            const checkIfPlayerIsHost = currentTournament.players.find(p => p?.userId === user.id)?.host
-            
-            if (checkIfPlayerIsHost) {
-                socket.emit("startTournamentNow", currentTournament.id);
-                console.log("You are the host!!")
-            }
-        }
-    }, [timer])
 
     return (
-        <TournamentContext.Provider value={{tournamentReady, setTournamentReady, timer, currentTournament, tournamentJustStarted}}>
+        <TournamentContext.Provider value={{tournamentReady, setTournamentReady, currentTournament, tournamentJustStarted, tournamentGame}}>
             {children}
         </TournamentContext.Provider>
     )
